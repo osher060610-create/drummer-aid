@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Count In</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef1f6;--panel:#fff;--ink:#14213d;--shell:#2743a6;--brass:#f0bc1f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1830;--panel:#1a2646;--ink:#eef1f6;--shell:#7d97f0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Barlow,system-ui,sans-serif}
+main{max-width:420px;margin:0 auto;padding:20px 16px 32px;text-align:center}
+h1,#bpm,#sig,#drum{font-family:"Barlow Condensed",Impact,sans-serif;font-weight:800}
+h1{font-size:2.4rem;line-height:1;margin:0}
+select,input,button{font:inherit;color:var(--ink);background:var(--panel);border:2px solid var(--shell);border-radius:8px;padding:10px;max-width:100%}
+.wide{width:100%;margin-bottom:6px}
+.row{display:flex;gap:8px}.row input{flex:1;min-width:0}
+.chart{display:flex;justify-content:space-around;margin:12px 0}
+#sig,#bpm{font-size:2.8rem;width:4.5ch;padding:2px;text-align:center}
+.chip{margin:3px;border-radius:99px}
+.chip[aria-pressed=true]{background:var(--brass);border-color:var(--brass);color:#14213d;font-weight:600}
+#drum{display:block;width:min(66vw,240px);aspect-ratio:1;margin:20px auto;border-radius:50%;background:#fbfaf5;color:#14213d;border:14px solid var(--shell);box-shadow:0 0 0 4px var(--brass);font-size:2rem}
+#drum.num{font-size:6rem}
+#drum.hit{background:var(--brass);transform:scale(.96)}
+a{color:var(--shell);font-weight:600}
+code{word-break:break-all}
+img{border-radius:6px}
+</style>
+</head>
+<body>
+<main>
+<h1>Count In</h1>
+<p id="msg" role="status"></p>
+<section id="setup" hidden>
+<p>Add this redirect URI to your Spotify developer app:</p>
+<p><code id="uri"></code></p>
+<input id="cid" class="wide" placeholder="Paste your Client ID">
+<button id="login" class="wide">Connect Spotify</button>
+</section>
+<section id="app" hidden>
+<p class="row"><input id="q" placeholder="Search Spotify"><button id="find">Find</button></p>
+<div id="results"></div>
+<div id="sheet" hidden>
+<p><img id="art" alt="" width="120" height="120"><br><b id="name"></b><br><a id="link" target="_blank" rel="noopener">Open in Spotify</a></p>
+<div class="chart">
+<label>Time<br><select id="sig"><option>4/4</option><option>3/4</option><option>5/4</option><option>6/8</option><option>7/4</option></select></label>
+<label>BPM<br><input id="bpm" type="number" min="30" max="300" placeholder="?"></label>
+</div>
+<button id="tap" class="wide">Tap the tempo</button>
+<p>Tap what this song needs</p>
+<div id="gear"></div>
+<button id="drum">Count me in</button>
+<label>Start the song <output id="leadv"></output> s early<input id="lead" class="wide" type="range" min="-0.5" max="1.5" step="0.05"></label>
+<small>Song comes in late? Slide right.</small>
+</div>
+<p><button id="logout">Disconnect Spotify</button></p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const say=t=>$("msg").textContent=t;
+const redirect=location.origin+location.pathname.replace(/index\.html$/,"");
+const known=[["Back in Black","AC/DC",94,"4/4",[]],["(Don't Fear) The Reaper","Blue Öyster Cult",141,"4/4",["Cowbell"]],["Honky Tonk Women","The Rolling Stones",116,"4/4",["Cowbell"]],["Like a Rolling Stone","Bob Dylan",95,"4/4",["Tambourine"]],["Billie Jean","Michael Jackson",117,"4/4",["Shaker"]],["Hot for Teacher","Van Halen",245,"4/4",["Double bass pedal"]],["Take Five","Brubeck",174,"5/4",[]],["Money","Pink Floyd",123,"7/4",[]]];
+let auth=get("ci_auth",null),sheets=get("ci_sheets",{}),track,data,ac,device,timers=[],taps=[],run=0,active=false,playing=false;
+const view=()=>{$("setup").hidden=!!auth;$("app").hidden=!auth};
+const b64=u=>btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const random=n=>b64(crypto.getRandomValues(new Uint8Array(n)));
+
+async function token(params){
+  const r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",body:new URLSearchParams({client_id:get("ci_id",""),...params})});
+  const j=await r.json();
+  if(!r.ok)throw new Error(j.error_description||j.error);
+  auth={access:j.access_token,refresh:j.refresh_token||auth?.refresh,exp:Date.now()+j.expires_in*1000};
+  put("ci_auth",auth);
+}
+function forget(){auth=null;put("ci_auth",null);view()}
+async function api(path,method="GET",body){
+  if(Date.now()>auth.exp-60000){
+    try{await token({grant_type:"refresh_token",refresh_token:auth.refresh})}catch(e){forget();throw e}
+  }
+  const r=await fetch("https://api.spotify.com/v1"+path,{method,headers:{Authorization:"Bearer "+auth.access},body:body&&JSON.stringify(body)});
+  let j={};
+  try{j=JSON.parse(await r.text())}catch(e){}
+  if(!r.ok)throw new Error(j.error?.message||"Spotify error "+r.status);
+  return j;
+}
+$("login").onclick=async()=>{
+  const id=$("cid").value.trim();
+  if(!id)return say("Paste your Client ID first.");
+  put("ci_id",id);
+  const verifier=random(48),state=random(12);
+  put("ci_pkce",{verifier,state});
+  const challenge=b64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
+  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({response_type:"code",client_id:id,scope:"user-read-playback-state user-modify-playback-state",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:challenge});
+};
+
+async function find(){
+  const q=$("q").value.trim();
+  if(!q)return;
+  try{
+    const {tracks}=await api("/search?type=track&limit=8&q="+encodeURIComponent(q));
+    say(tracks.items.length?"":"No songs found. Try the title and artist.");
+    $("results").replaceChildren(...tracks.items.map(t=>{
+      const b=document.createElement("button");
+      b.className="wide";b.textContent=t.name+", "+t.artists[0].name;b.onclick=()=>choose(t);
+      return b;
+    }));
+  }catch(e){say(e.message)}
+}
+const norm=s=>s.toLowerCase().replace(/[^a-z0-9]/g,"");
+function choose(t){
+  stop();track=t;taps=[];
+  const k=known.find(s=>norm(t.name).startsWith(norm(s[0]))&&norm(t.artists[0].name).includes(norm(s[1])));
+  data=sheets[t.id]||{bpm:k?k[2]:"",sig:k?k[3]:"4/4",ex:k?[...k[4]]:[],lead:.3};
+  $("results").replaceChildren();$("sheet").hidden=false;say("");
+  $("art").src=t.album.images[1]?.url||t.album.images[0]?.url||"";
+  $("name").textContent=t.name+", "+t.artists[0].name;
+  $("link").href=t.external_urls.spotify;
+  render();
+}
+function render(){
+  $("sig").value=data.sig;$("bpm").value=data.bpm;$("lead").value=data.lead;$("leadv").textContent=data.lead;
+  for(const b of $("gear").children)b.setAttribute("aria-pressed",data.ex.includes(b.textContent));
+}
+function keep(){sheets[track.id]=data;put("ci_sheets",sheets);render()}
+
+function stop(){
+  run++;active=false;timers.forEach(clearTimeout);timers=[];ac?.close();ac=null;
+  $("drum").textContent="Count me in";$("drum").className="";
+  if(playing){playing=false;api("/me/player/pause?device_id="+device,"PUT").catch(()=>{})}
+}
+const at=(s,f)=>timers.push(setTimeout(f,s*1000));
+$("drum").onclick=async()=>{
+  if(active)return stop();
+  active=true;
+  const me=++run,d=$("drum");
+  ac=new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+  d.textContent="Wait";
+  try{
+    const {devices}=await api("/me/player/devices");
+    if(me!==run)return;
+    const dev=devices.find(x=>x.is_active)||devices.find(x=>x.type==="Smartphone")||devices[0];
+    if(!dev)throw new Error("Spotify isn’t awake. Open it, play anything for a second, then try again.");
+    device=dev.id;
+    say(data.bpm?"Playing on "+dev.name:"No tempo yet. Tap along to the song to set it.");
+    const top=+data.sig.split("/")[0],n=data.bpm?top*(data.bpm>170?2:1):0,step=60/(data.bpm||60);
+    const start=.1+Math.max(0,data.lead-n*step),down=start+n*step;
+    for(let i=0;i<n;i++){
+      const o=ac.createOscillator(),g=ac.createGain(),w=ac.currentTime+start+i*step;
+      o.type="square";o.frequency.value=i%top?880:1320;
+      g.gain.setValueAtTime(.4,w);g.gain.exponentialRampToValueAtTime(.001,w+.06);
+      o.connect(g).connect(ac.destination);o.start(w);o.stop(w+.07);
+      at(start+i*step,()=>{d.textContent=i%top+1;d.className="num hit";setTimeout(()=>d.classList.remove("hit"),90)});
+    }
+    at(down-data.lead,async()=>{
+      try{
+        await api("/me/player/play?device_id="+device,"PUT",{uris:[track.uri]});
+        if(me===run)playing=true;
+        else api("/me/player/pause?device_id="+device,"PUT").catch(()=>{});
+      }catch(e){say(e.message);stop()}
+    });
+    at(down,()=>{d.className="";d.textContent="Stop"});
+  }catch(e){say(e.message);stop()}
+};
+
+for(const x of ["Cowbell","Double bass pedal","Tambourine","Shaker","Brushes"]){
+  const b=document.createElement("button");
+  b.className="chip";b.textContent=x;
+  b.onclick=()=>{data.ex=data.ex.includes(x)?data.ex.filter(y=>y!==x):[...data.ex,x];keep()};
+  $("gear").append(b);
+}
+$("sig").onchange=e=>{data.sig=e.target.value;keep()};
+$("bpm").onchange=e=>{const n=+e.target.value;data.bpm=n>=30&&n<=300?n:"";keep()};
+$("lead").oninput=e=>{data.lead=+e.target.value;keep()};
+$("tap").onclick=()=>{
+  const now=performance.now();
+  if(now-taps.at(-1)>2000)taps=[];
+  taps=[...taps,now].slice(-5);
+  const n=Math.round(60000*(taps.length-1)/(now-taps[0]));
+  if(n>=30&&n<=300){data.bpm=n;keep()}
+};
+$("find").onclick=find;
+$("q").onkeydown=e=>{if(e.key==="Enter")find()};
+$("logout").onclick=()=>{stop();forget()};
+
+(async()=>{
+  $("uri").textContent=redirect;$("cid").value=get("ci_id","");
+  if(location.protocol==="file:")say("Host this page on an https address first, then connect.");
+  const p=new URLSearchParams(location.search),pk=get("ci_pkce",null);
+  if(p.has("code")||p.has("error")){
+    history.replaceState(null,"",redirect);
+    try{
+      if(p.has("error"))throw new Error("Spotify sign-in failed: "+p.get("error"));
+      if(p.get("state")!==pk?.state)throw new Error("Sign-in expired. Connect again.");
+      await token({grant_type:"authorization_code",code:p.get("code"),redirect_uri:redirect,code_verifier:pk.verifier});
+    }catch(e){say(e.message)}
+  }
+  view();
+})();
+</script>
+</body>
+</html>
