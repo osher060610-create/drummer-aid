@@ -149,6 +149,7 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 <div class="chart"><div><div class="big" id="sigv"></div>time</div><div><div class="big" id="bpmv"></div>BPM</div></div>
 <div id="gearv" class="chips"></div>
 <button id="cntbig" aria-label="Count in"><svg viewBox="0 0 100 100" aria-hidden="true"><g fill="currentColor"><g transform="rotate(35 50 62)"><path class="st" d="M46.4 91 47.8 30Q48.3 22 50 19 51.7 22 52.2 30L53.6 91Q53.6 94.5 50 94.5 46.4 94.5 46.4 91Z"/><ellipse class="st" cx="50" cy="14" rx="3.6" ry="5.2"/></g><g transform="rotate(-35 50 62)"><path class="st" d="M46.4 91 47.8 30Q48.3 22 50 19 51.7 22 52.2 30L53.6 91Q53.6 94.5 50 94.5 46.4 94.5 46.4 91Z"/><ellipse class="st" cx="50" cy="14" rx="3.6" ry="5.2"/></g></g><path d="M50 44V28M56 45 62 33M44 45 38 33" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg><span id="cntnum" aria-hidden="true"></span></button>
+<div id="nudge" class="tools" hidden><span>Did the song come in</span><button id="nlate">late</button><button id="nearly">early</button></div>
 <button id="met">Metronome: off</button>
 <p class="hint">When on, the click starts the moment the count-in ends and the song begins. After a count-in, the beat number keeps flashing on both Count in buttons all the way through the song, even with the metronome off.</p>
 <button id="tc">Timing check: off</button>
@@ -340,7 +341,7 @@ async function loadTrack(){
   const q=encodeURIComponent(t.name+" "+t.artist);
   $("g2").href="https://www.google.com/search?q="+q+encodeURIComponent(" drum sheet music site:drumeo.com");
   render();
-  if(!demo&&!k&&!sheets[t.id]&&(BPM_API_KEY||get("ci_key",""))&&!tried.has(t.id)&&Date.now()>=bpmBlock){tried.add(t.id);lookup(true)}
+  if(!demo&&(!k||!k[5])&&!sheets[t.id]&&(BPM_API_KEY||get("ci_key",""))&&!tried.has(t.id)&&Date.now()>=bpmBlock){tried.add(t.id);lookup(true)}
   if(metOn&&st.playing&&!active)clickStart();
   await showPages(t);
 }
@@ -420,7 +421,7 @@ function blip(c,t,hi,g0){
 }
 const awake=async()=>{try{if(!wl&&navigator.wakeLock){wl=await navigator.wakeLock.request("screen");wl.onrelease=()=>wl=null}}catch(e){}};
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&(metRun||active))awake()});
-let metOn=false,metRun=false,ctx=null,metNext=0,metBeat=0,metTimer,hold=0,lag=get("ci_lag",300),clickLog=[],clickCount=0,calBpm=0,follow=false,flashT=new Set(),flashOff=0;
+let metOn=false,metRun=false,ctx=null,metNext=0,metBeat=0,metTimer,hold=0,lag=get("ci_lag",500),clickLog=[],clickCount=0,calBpm=0,follow=false,flashT=new Set(),flashOff=0;
 const flashBeat=n=>{
   const b=$("cnt"),big=$("cntbig");
   b.textContent=n;b.className="num hit";
@@ -488,6 +489,7 @@ const countIn=async()=>{
     if(!demo)try{await api("/me/player/play","PUT")}catch(e){say(e.message);setState(st.t,false,0);clickStop()}
   });
   at(.1+n*step,()=>{active=false;if(!metRun){flashReset();closeAudio()}});
+  if(!demo)at(.1+n*step+.5,()=>{$("nudge").hidden=false;clearTimeout(nudgeT);nudgeT=setTimeout(()=>{$("nudge").hidden=true},25000)});
 };
 $("cnt").onclick=countIn;$("cntbig").onclick=countIn;
 $("met").onclick=()=>{
@@ -731,6 +733,9 @@ document.addEventListener("keydown",e=>{
   if([" ","PageDown","ArrowRight"].includes(e.key)){e.preventDefault();countIn()}
 });
 
+let nudgeT=0;
+const nudge=d=>{lag=Math.max(0,Math.min(1500,lag+d));put("ci_lag",lag);$("lag").value=lag;$("nudge").hidden=true;say("Song start lag is now "+lag+" ms. Try the count-in again.")};
+$("nlate").onclick=()=>nudge(80);$("nearly").onclick=()=>nudge(-80);
 const sigOf=v=>{v=String(v||"").trim();return /^\d+\/\d+$/.test(v)?v:/^\d+$/.test(v)?v+"/4":"4/4"};
 const cleanTitle=s=>{
   s=String(s||"");
