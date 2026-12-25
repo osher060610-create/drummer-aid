@@ -63,7 +63,9 @@ svg.i{width:24px;height:24px;fill:currentColor}
 #met,#tc{display:block;margin:6px auto;min-width:210px;padding:12px 22px;font-size:1.05rem}
 #met.on,#tc.on{background:var(--neon-soft);border-color:var(--neon);color:var(--neon);box-shadow:var(--glow)}
 main{max-width:640px;margin:0 auto;padding:16px;text-align:center}
-#msg{color:var(--neon);margin:8px 0}
+#msg{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:30;width:max-content;max-width:min(92vw,520px);margin:0;padding:12px 18px;border-radius:14px;background:#0b1f29;color:#fff;border:1px solid var(--neon);box-shadow:var(--glow),0 8px 24px rgba(0,0,0,.6);text-align:center;font-weight:600;transition:opacity .2s}
+#msg:empty{opacity:0;pointer-events:none;padding:0;border:0;box-shadow:none}
+.foot{margin:24px 0 8px;color:var(--mute);font-size:.8rem;text-align:center}
 .chart{display:flex;justify-content:space-around;margin:8px 0}
 #info>.chart{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 8px;margin:14px 0 10px;color:var(--mute);font-weight:600;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase}
 .big{font:800 3rem/1 "Barlow Condensed",Impact,sans-serif;letter-spacing:0;text-transform:none;color:var(--neon);text-shadow:0 0 16px rgba(0,207,255,.5);margin-bottom:2px}
@@ -170,7 +172,8 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 <label>BPM<br><input id="bpm" type="number" min="30" max="300" placeholder="?"></label>
 </div>
 <button id="tap" class="wide">Tap the tempo</button>
-<input id="gkey" type="text" class="wide" placeholder="GetSongBPM API key (free, for lookup)" autocomplete="off">
+<input id="gkey" type="text" class="wide" placeholder="GetSongBPM API key (free, for lookup)" autocomplete="off" autocapitalize="off" spellcheck="false">
+<button id="gtest" class="wide">Test the key</button>
 <p>Tempo and time signature changes</p>
 <div id="secs"></div>
 <button id="secadd" class="wide">Add a change</button>
@@ -213,12 +216,14 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 </details>
 <p><button id="logout">Disconnect</button></p>
 </section>
+<footer class="foot">Tempo data from <a href="https://getsongbpm.com" target="_blank" rel="noopener">GetSongBPM</a>. Playback and song details from Spotify.</footer>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
 const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
-const say=t=>$("msg").textContent=t;
+let sayT=0,sayBy="";
+const say=(t,by="")=>{const m=$("msg");m.textContent=t;sayBy=by;clearTimeout(sayT);if(t)sayT=setTimeout(()=>{m.textContent=""},t.length>80?14000:8000)};
 // Fill these in once, before you publish. Then nobody who uses the app has to set anything up.
 // SPOTIFY_CLIENT_ID: your own Client ID from developer.spotify.com (safe to publish, it is not a secret).
 // BPM_API_KEY: your own GetSongBPM key. It is visible to anyone who views the page source.
@@ -304,8 +309,8 @@ async function poll(){
     const j=await api("/me/player"),i=j.item;
     if(i&&j.currently_playing_type==="track")setState({id:i.id,name:i.name,artist:i.artists.map(a=>a.name).join(", "),dur:i.duration_ms,url:i.external_urls?.spotify||"",art:(i.album.images[1]||i.album.images[0])?.url||""},j.is_playing,j.progress_ms||0);
     else setState(null,false,0);
-    say("");
-  }catch(e){say(e.message)}
+    if(sayBy==="poll")say("");
+  }catch(e){say(e.message,"poll")}
 }
 async function loop(){await poll();setTimeout(loop,metOn?3000:st.playing?5000:10000)}
 document.addEventListener("visibilitychange",poll);
@@ -335,6 +340,7 @@ async function loadTrack(){
   const q=encodeURIComponent(t.name+" "+t.artist);
   $("g2").href="https://www.google.com/search?q="+q+encodeURIComponent(" drum sheet music site:drumeo.com");
   render();
+  if(!demo&&!k&&!sheets[t.id]&&(BPM_API_KEY||get("ci_key",""))&&!tried.has(t.id)&&Date.now()>=bpmBlock){tried.add(t.id);lookup(true)}
   if(metOn&&st.playing&&!active)clickStart();
   await showPages(t);
 }
@@ -726,33 +732,60 @@ document.addEventListener("keydown",e=>{
 });
 
 const sigOf=v=>{v=String(v||"").trim();return /^\d+\/\d+$/.test(v)?v:/^\d+$/.test(v)?v+"/4":"4/4"};
-async function lookup(){
+const cleanTitle=s=>{
+  s=String(s||"");
+  const c=s.replace(/\s*[(\[][^)\]]*\b(remaster(ed)?|remix|live|mono|stereo|version|edit|mix|deluxe|bonus|feat\.?|ft\.?)\b[^)\]]*[)\]]/gi,"")
+    .replace(/\s+[-–—]\s+.*\b(remaster(ed)?|live|mono|stereo|version|edit|mix|single|deluxe|bonus|feat|re-?recorded?|(19|20)\d\d)\b.*$/i,"").trim();
+  return c||s;
+};
+async function bpmApi(key,type,lookup,limit){
+  const r=await fetch("https://api.getsong.co/search/?"+new URLSearchParams({api_key:key,type,lookup,limit}));
+  let j=null;try{j=await r.json()}catch(e){}
+  if(r.status===401||r.status===403)throw new Error("key");
+  if(r.status===429)throw new Error("limit");
+  if(!r.ok)throw new Error("http "+r.status);
+  if(j&&typeof j.error==="string"&&!Array.isArray(j.search)&&!/no result/i.test(j.error))throw new Error("api "+j.error);
+  const out=[];
+  for(const x of Array.isArray(j?.search)?j.search:[]){
+    const bpm=+x.tempo;
+    if(bpm>=30&&bpm<=300)out.push({title:x.title,artist:x.artist?.name||"",bpm,sig:sigOf(x.time_sig),ex:[],src:"online"});
+  }
+  return out;
+}
+const bpmWhy=e=>e.message==="key"?"GetSongBPM didn’t accept the key. Check you pasted all of it, that you clicked the activation link in their email, and that the website you registered is this one."
+  :e.message==="limit"?"GetSongBPM’s hourly limit was reached. Try again in about an hour."
+  :/^http /.test(e.message)?"GetSongBPM had a problem ("+e.message.slice(5)+"). Try again in a minute."
+  :/^api /.test(e.message)?"GetSongBPM replied: “"+e.message.slice(4)+"”."
+  :navigator.onLine===false?"You’re offline."
+  :"Couldn’t reach GetSongBPM. Check your connection, or turn off any content blocker for this page.";
+const tried=new Set();let bpmBlock=0;
+async function lookup(auto){
   const t=st.t;
   if(!t)return say("Play a song in Spotify first.");
-  const q=$("lk").value.trim(),box=$("lkr");
+  const q=auto===true?"":$("lk").value.trim(),box=$("lkr");
   let title,artist;
-  if(!q){title=t.name;artist=t.artist.split(",")[0]}
-  else{const m=q.split(/\s+-\s+|\s+by\s+/i);title=m[0].trim();artist=(m[1]||"").trim()}
+  if(!q){title=cleanTitle(t.name);artist=t.artist.split(",")[0]}
+  else{const m=q.split(/\s+-\s+|\s+by\s+/i);title=cleanTitle(m[0].trim());artist=(m[1]||"").trim()}
   box.replaceChildren();
   const nt=norm(title),na=norm(artist);
   const found=known.filter(k=>norm(k[0]).includes(nt)&&(!na||norm(k[1]).includes(na))).slice(0,4).map(k=>({title:k[0],artist:k[1],bpm:k[2],sig:k[3],ex:k[4],src:"saved"}));
   const key=BPM_API_KEY||get("ci_key","");
+  let warn="";
   if(key){
-    say("Looking up…");$("lkgo").disabled=true;
+    say("Looking up “"+title+"”…");$("lkgo").disabled=true;
     try{
-      const r=await fetch("https://api.getsong.co/search/?"+new URLSearchParams({api_key:key,type:artist?"both":"song",lookup:artist?"song:"+title+" artist:"+artist:title,limit:6}));
-      const j=await r.json();
-      for(const x of Array.isArray(j.search)?j.search:[]){
-        const bpm=+x.tempo;
-        if(bpm>=30&&bpm<=300)found.push({title:x.title,artist:x.artist?.name||"",bpm,sig:sigOf(x.time_sig),ex:[],src:"online"});
+      let online=await bpmApi(key,artist?"both":"song",artist?"song:"+title+" artist:"+artist:title,6);
+      if(!online.length&&artist){
+        const more=await bpmApi(key,"song",title,30);
+        online=more.filter(x=>{const a=norm(x.artist);return a&&(a.includes(na)||na.includes(a))}).slice(0,6);
       }
-      say("");
-    }catch(e){say("Couldn’t reach the lookup service. Check your connection and key.")}
+      found.push(...online);
+    }catch(e){warn=bpmWhy(e);if(e.message==="key"||e.message==="limit")bpmBlock=Date.now()+36e5}
     $("lkgo").disabled=false;
   }else if(!found.length)return say("Add a free GetSongBPM key in Fix details to look up any song.");
   if(st.t?.id!==t.id)return;
   const seen=new Set(),list=found.filter(f=>{const k=norm(f.title+f.artist)+f.bpm;return seen.has(k)?false:seen.add(k)});
-  if(!list.length)return say("No match for “"+title+"”. Try Song - Artist, or fill in Fix details.");
+  if(!list.length)return say(warn||"No match for “"+title+"”. Try Song - Artist, or fill in Fix details.");
   const use=f=>{
     data={bpm:f.bpm,sig:f.sig,ex:[...f.ex]};keep();
     $("note").textContent=f.src==="online"?"Tempo and time signature came from a lookup, so check them by ear. Tap any percussion this song needs in Fix details.":"";
@@ -769,9 +802,17 @@ async function lookup(){
     }
   }
 }
-$("lkgo").onclick=lookup;
+$("gtest").onclick=async()=>{
+  const typed=$("gkey").value.trim().replace(/^["']|["']$/g,""),key=BPM_API_KEY||typed||get("ci_key","");
+  if(!key)return say("Paste your GetSongBPM key first.");
+  if(!BPM_API_KEY&&typed)put("ci_key",typed);
+  say("Testing the key…");
+  try{await bpmApi(key,"song","hello",1);say("The key works. GetSongBPM accepted it.")}
+  catch(e){say(bpmWhy(e))}
+};
+$("lkgo").onclick=()=>lookup();
 $("lk").onkeydown=e=>{if(e.key==="Enter")lookup()};
-$("gkey").value=get("ci_key","");$("gkey").onchange=e=>put("ci_key",e.target.value.trim());
+$("gkey").value=get("ci_key","");$("gkey").oninput=$("gkey").onchange=e=>put("ci_key",e.target.value.trim().replace(/^["']|["']$/g,""));
 $("lag").value=lag;$("lag").onchange=e=>{lag=Math.max(0,Math.min(1500,+e.target.value||0));e.target.value=lag;put("ci_lag",lag)};
 function frame(t){
   const s=st.t;
@@ -862,7 +903,7 @@ const legends=[
 $("logout").onclick=()=>{stopCount();demo=false;forget();setState(null,false,0)};
 
 (async()=>{
-  $("uri").textContent=redirect;$("cid").value=get("ci_id","");$("dev").hidden=!!SPOTIFY_CLIENT_ID;$("gkey").hidden=!!BPM_API_KEY;
+  $("uri").textContent=redirect;$("cid").value=get("ci_id","");$("dev").hidden=!!SPOTIFY_CLIENT_ID;$("gkey").hidden=$("gtest").hidden=!!BPM_API_KEY;
   if(location.protocol==="file:")say("Host this page on an https address first, then connect.");
   const p=new URLSearchParams(location.search),pk=get("ci_pkce",null);
   if(p.has("code")||p.has("error")){
@@ -876,7 +917,7 @@ $("logout").onclick=()=>{stopCount();demo=false;forget();setState(null,false,0)}
   }
   view();
   const names=["songs.json",...Array.from({length:9},(_,i)=>"songs"+(i+2)+".json")];
-  (await Promise.all(names.map(f=>fetch(f,{cache:"no-store"}).then(r=>r.ok?r.json():[]).catch(()=>[])))).forEach(a=>known.unshift(...a.map(x=>[x.title,x.artist,x.bpm,x.sig,x.gear||[],!!x.checked])));
+  (await Promise.all(names.map(f=>fetch(f,{cache:"no-store"}).then(r=>r.ok?r.json():[]).catch(()=>[])))).forEach(a=>known.unshift(...(Array.isArray(a)?a:[]).filter(x=>x&&x.title&&x.artist&&+x.bpm).map(x=>[x.title,x.artist,x.bpm,x.sig,x.gear||[],!!x.checked])));
   if(window.top!==window.self)startDemo();
   loop();
 })();
