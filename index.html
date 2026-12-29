@@ -349,10 +349,7 @@ async function poll(){
   try{
     const j=await api("/me/player"),i=j.item;
     if(i&&j.currently_playing_type==="track")setState({id:i.id,name:i.name,artist:i.artists.map(a=>a.name).join(", "),dur:i.duration_ms,url:i.external_urls?.spotify||"",art:(i.album.images[1]||i.album.images[0])?.url||""},j.is_playing,j.progress_ms||0);
-    else{
-      const t=st.t||await lastSong();
-      setState(t,false,0);st.idle=true;
-    }
+    else setState(null,false,0);
     if(i&&j.currently_playing_type==="track")put("ci_last",st.t);
     if(sayBy==="poll")say("");
   }catch(e){say(e.message,"poll")}
@@ -377,7 +374,7 @@ async function act(kind){
       if(st.playing){await api("/me/player/pause","PUT");setState(st.t,false,pos())}
       else{
         const uris=st.t&&["spotify:track:"+st.t.id];
-        if(st.idle&&uris)return send({uris});
+        if(!uris){const t=await lastSong();return t?send({uris:["spotify:track:"+t.id]}):say("Pick a song with search first.")}
         try{await api("/me/player/play","PUT");setState(st.t,true,pos())}
         catch(e){if(e.message!==why[404]||!uris)throw e;return send({uris,position_ms:Math.round(pos())})}
       }
@@ -915,7 +912,10 @@ async function send(body){
 }
 async function onDevice(body){
   const list=((await api("/me/player/devices")).devices||[]).filter(d=>!d.is_restricted);
-  const d=list.find(d=>d.is_active)||list.find(d=>d.type==="Smartphone")||list[0];
+  // Only start on the kind of device in hand, so sound never jumps to a TV, speaker or other computer.
+  const kind=/iPad|Tablet/i.test(navigator.userAgent)?"Tablet":/Mobi|Android|iPhone/i.test(navigator.userAgent)?"Smartphone":"Computer";
+  const mine=list.filter(d=>d.type===kind);
+  const d=mine.find(d=>d.is_active)||mine[0];
   if(d)await api("/me/player/play?device_id="+encodeURIComponent(d.id),"PUT",body);
   return !!d;
 }
