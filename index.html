@@ -120,6 +120,22 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 #tcmeter{height:6px;border-radius:3px;background:#2b2b2b;max-width:260px;margin:0 auto 8px;overflow:hidden}
 #tccal{display:block;margin:6px auto;padding:8px 18px}
 #tcmeter i{display:block;height:100%;width:0;background:var(--neon);transition:width .06s}
+#browse{flex:none;width:44px;height:44px;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;border-color:transparent}
+#lib{width:min(100% - 20px,520px);height:80vh;padding:0;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);overflow:hidden}
+#lib[open]{display:flex;flex-direction:column}
+#lib::backdrop{background:rgba(0,0,0,.7)}
+.lhead{display:flex;gap:8px;padding:12px 12px 8px}
+.lhead input{flex:1;min-width:0}
+#ltabs[hidden]{display:none}
+#ltabs{display:flex;gap:6px;padding:0 12px 8px}
+#llist{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:0 6px 10px}
+#llist .row{display:flex;gap:12px;align-items:center;width:100%;padding:8px 6px;text-align:left;background:transparent;border:0;border-radius:10px;box-shadow:none}
+#llist .row:hover{background:var(--raise)}
+.row img,.row i{width:44px;height:44px;border-radius:4px;flex:none;object-fit:cover;background:var(--raise)}
+.row span{min-width:0}
+.row b,.row small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row small{color:var(--mute);font-weight:400}
+#llist p{margin:14px 6px;color:var(--mute)}
 </style>
 </head>
 <body>
@@ -127,6 +143,7 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 <div class="np">
 <img id="art" alt="">
 <div class="meta"><a id="title" target="_blank" rel="noopener">Nothing playing</a><span id="artist">Play a song in Spotify</span></div>
+<button id="browse" aria-label="Choose music"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.500 6.500 6.500 0 1 0 9.500 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.500S7.01 5 9.500 5 14 7.01 14 9.500 11.99 14 9.500 14z"/></svg></button>
 <img id="logo" src="spotify-logo.png" alt="Spotify" onerror="this.replaceWith('Spotify')">
 </div>
 <div class="bar"><i id="fill"></i></div>
@@ -137,6 +154,11 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 <button id="cnt">Count in</button>
 </div>
 </header>
+<dialog id="lib" aria-label="Choose music">
+<div class="lhead"><input id="lq" type="text" placeholder="Search Spotify" enterkeyhint="search" autocomplete="off"><button id="lclose">Close</button></div>
+<div id="ltabs"><button class="chip" data-tab="lists">Playlists</button><button class="chip" data-tab="liked">Liked songs</button></div>
+<div id="llist" aria-live="polite"></div>
+</dialog>
 <main>
 <p id="msg" role="status"></p>
 <section id="setup" hidden>
@@ -253,7 +275,7 @@ async function token(params){
   const r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",body:new URLSearchParams({client_id:SPOTIFY_CLIENT_ID||get("ci_id",""),...params})});
   const j=await r.json();
   if(!r.ok)throw new Error(j.error_description||j.error);
-  auth={access:j.access_token,refresh:j.refresh_token||auth?.refresh,exp:Date.now()+j.expires_in*1000};
+  auth={scope:j.scope||auth?.scope,access:j.access_token,refresh:j.refresh_token||auth?.refresh,exp:Date.now()+j.expires_in*1000};
   put("ci_auth",auth);
 }
 function forget(){auth=null;put("ci_auth",null);view()}
@@ -293,7 +315,7 @@ $("login").onclick=async()=>{
   const verifier=random(48),state=random(12);
   put("ci_pkce",{verifier,state});
   const challenge=b64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
-  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({response_type:"code",client_id:id,scope:"user-read-playback-state user-modify-playback-state",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:challenge});
+  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({response_type:"code",client_id:id,scope:"user-read-playback-state user-modify-playback-state playlist-read-private user-library-read",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:challenge});
 };
 
 function setState(t,playing,p){
@@ -851,6 +873,54 @@ function frame(t){
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+let tab="lists",seq=0,typeT=0;
+const note=t=>{const p=document.createElement("p");p.textContent=t;$("llist").replaceChildren(p)};
+function row(name,sub,art,go){
+  const b=document.createElement("button");b.className="row";
+  const im=document.createElement(art?"img":"i");if(art){im.src=art;im.alt=""}
+  const tx=document.createElement("span"),n=document.createElement("b"),m=document.createElement("small");
+  n.textContent=name;m.textContent=sub;tx.append(n,m);b.append(im,tx);b.onclick=go;return b;
+}
+async function play(body,demoIndex){
+  $("lib").close();stopCount();
+  if(demo){di=demoIndex;return setState(demoList[di],true,0)}
+  try{await api("/me/player/play","PUT",body);setTimeout(poll,800)}catch(e){say(e.message)}
+}
+const art=a=>a?.[a.length-1]?.url||"";
+const songs=(list,queue)=>list.map((t,i)=>row(t.name,t.artists.map(a=>a.name).join(", "),art(t.album.images),()=>play({uris:queue?list.slice(i).map(x=>x.uri):[t.uri]})));
+async function fill(){
+  const n=++seq,q=$("lq").value.trim();
+  $("ltabs").hidden=!!q||demo;
+  for(const b of $("ltabs").children)b.setAttribute("aria-pressed",b.dataset.tab===tab);
+  if(demo){
+    const rows=demoList.map((t,i)=>[t,i]).filter(([t])=>norm(t.name+t.artist).includes(norm(q))).map(([t,i])=>row(t.name,t.artist,"",()=>play(null,i)));
+    return rows.length?$("llist").replaceChildren(...rows):note("No demo songs match. Connect Spotify to search everything.");
+  }
+  note("Loading…");
+  try{
+    let rows;
+    if(q)rows=songs((await api("/search?"+new URLSearchParams({q,type:"track",limit:10}))).tracks.items);
+    else if(tab==="liked")rows=songs((await api("/me/tracks?limit=50")).items.map(x=>x.track),true);
+    else rows=(await api("/me/playlists?limit=50")).items.filter(Boolean).map(p=>row(p.name,"Playlist",art(p.images),()=>play({context_uri:p.uri})));
+    if(n!==seq)return;
+    rows.length?$("llist").replaceChildren(...rows):note(q?"No songs found. Try another spelling.":"Nothing saved here yet. Search for a song above.");
+  }catch(e){
+    if(n!==seq)return;
+    note(e.message);
+    if(!q&&!auth?.scope?.includes("user-library-read")){
+      note("To see your library, disconnect and connect Spotify once more. Search works without it.");
+      const b=document.createElement("button");b.textContent="Disconnect now";b.onclick=()=>{$("lib").close();$("logout").click()};
+      $("llist").append(b);
+    }
+  }
+}
+$("browse").onclick=()=>{$("lq").value="";$("lib").showModal();fill()};
+$("lclose").onclick=()=>$("lib").close();
+$("lq").oninput=()=>{seq++;clearTimeout(typeT);typeT=setTimeout(fill,400)};
+for(const b of $("ltabs").children)b.onclick=()=>{tab=b.dataset.tab;fill()};
+$("lib").onclick=e=>{if(e.target===$("lib"))$("lib").close()};
+// keep the count-in keys from firing while the music picker is open
+$("lib").onkeydown=e=>e.stopPropagation();
 function startDemo(){demo=true;view();setState(demoList[0],false,0)}
 $("demoBtn").onclick=startDemo;
 
