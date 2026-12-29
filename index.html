@@ -3,6 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Drummer Aid">
 <meta name="theme-color" content="#000000">
 <title>Drummer Aid</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20120%20120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2224%22%20fill%3D%22%23000%22/%3E%3Cg%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%3E%3Ccircle%20cx%3D%2260%22%20cy%3D%2268%22%20r%3D%2240%22%20stroke%3D%22%2300cfff%22%20stroke-width%3D%228%22/%3E%3Cpath%20d%3D%22M60%2028V108M20%2068H100%22%20stroke%3D%22%2300cfff%22%20stroke-width%3D%224%22%20opacity%3D%22.6%22/%3E%3Cpath%20d%3D%22M14%2010%2052%2050M106%2010%2068%2050%22%20stroke%3D%22%23fff%22%20stroke-width%3D%229%22/%3E%3C/g%3E%3C/svg%3E">
@@ -60,8 +66,8 @@ svg.i{width:24px;height:24px;fill:currentColor}
 #cntbig.counting svg{display:none}
 #cntbig.counting #cntnum{display:flex}
 @media (prefers-reduced-motion:reduce){#cntbig.hit{transform:none;--cb:var(--neon)}}
-#met,#tc{display:block;margin:6px auto;min-width:210px;padding:12px 22px;font-size:1.05rem}
-#met.on,#tc.on{background:var(--neon-soft);border-color:var(--neon);color:var(--neon);box-shadow:var(--glow)}
+#met,#tc,#auto{display:block;margin:6px auto;min-width:210px;padding:12px 22px;font-size:1.05rem}
+#met.on,#tc.on,#auto.on{background:var(--neon-soft);border-color:var(--neon);color:var(--neon);box-shadow:var(--glow)}
 main{max-width:640px;margin:0 auto;padding:16px;text-align:center}
 #msg{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:30;width:max-content;max-width:min(92vw,520px);margin:0;padding:12px 18px;border-radius:14px;background:#0b1f29;color:#fff;border:1px solid var(--neon);box-shadow:var(--glow),0 8px 24px rgba(0,0,0,.6);text-align:center;font-weight:600;transition:opacity .2s}
 #msg:empty{opacity:0;pointer-events:none;padding:0;border:0;box-shadow:none}
@@ -149,6 +155,8 @@ code{word-break:break-all;background:var(--raise);color:var(--neon);padding:3px 
 <div class="chart"><div><div class="big" id="sigv"></div>time</div><div><div class="big" id="bpmv"></div>BPM</div></div>
 <div id="gearv" class="chips"></div>
 <button id="cntbig" aria-label="Count in"><svg viewBox="0 0 100 100" aria-hidden="true"><g fill="currentColor"><g transform="rotate(35 50 62)"><path class="st" d="M46.4 91 47.8 30Q48.3 22 50 19 51.7 22 52.2 30L53.6 91Q53.6 94.5 50 94.5 46.4 94.5 46.4 91Z"/><ellipse class="st" cx="50" cy="14" rx="3.6" ry="5.2"/></g><g transform="rotate(-35 50 62)"><path class="st" d="M46.4 91 47.8 30Q48.3 22 50 19 51.7 22 52.2 30L53.6 91Q53.6 94.5 50 94.5 46.4 94.5 46.4 91Z"/><ellipse class="st" cx="50" cy="14" rx="3.6" ry="5.2"/></g></g><path d="M50 44V28M56 45 62 33M44 45 38 33" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg><span id="cntnum" aria-hidden="true"></span></button>
+<button id="auto">Auto count-in: off</button>
+<p class="hint">When on, skipping to another song pauses it and counts you in.</p>
 <div id="nudge" class="tools" hidden><span>Did the song come in</span><button id="nlate">late</button><button id="nearly">early</button></div>
 <button id="met">Metronome: off</button>
 <p class="hint">When on, the click starts the moment the count-in ends and the song begins. After a count-in, the beat number keeps flashing on both Count in buttons all the way through the song, even with the metronome off.</p>
@@ -289,12 +297,20 @@ $("login").onclick=async()=>{
 };
 
 function setState(t,playing,p){
-  const changed=st.t?.id!==t?.id;
+  const prev=st.t,changed=prev?.id!==t?.id;
   st={t,playing,pos:p,at:performance.now()};
   if(changed||(!playing&&!active))clickStop();
   paint();
   if(changed)loadTrack();
   else if(playing&&metOn&&!metRun&&!active)clickStart();
+  if(changed&&prev&&t&&autoCI&&!active)autoCount(t.id,0);
+}
+let autoCI=get("ci_auto",false);
+function autoCount(id,n){
+  if(!autoCI||active||st.t?.id!==id)return;
+  if(data?.bpm)return countIn();
+  if(n<6)setTimeout(()=>autoCount(id,n+1),600);
+  else say("Auto count-in skipped: this song has no BPM yet.");
 }
 function paint(){
   const t=st.t;
@@ -733,6 +749,9 @@ document.addEventListener("keydown",e=>{
   if([" ","PageDown","ArrowRight"].includes(e.key)){e.preventDefault();countIn()}
 });
 
+const paintAuto=()=>{$("auto").textContent="Auto count-in: "+(autoCI?"on":"off");$("auto").classList.toggle("on",autoCI)};
+$("auto").onclick=()=>{autoCI=!autoCI;put("ci_auto",autoCI);paintAuto()};paintAuto();
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 let nudgeT=0;
 const nudge=d=>{lag=Math.max(0,Math.min(1500,lag+d));put("ci_lag",lag);$("lag").value=lag;$("nudge").hidden=true;say("Song start lag is now "+lag+" ms. Try the count-in again.")};
 $("nlate").onclick=()=>nudge(80);$("nearly").onclick=()=>nudge(-80);
