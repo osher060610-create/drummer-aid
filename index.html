@@ -315,7 +315,7 @@ $("login").onclick=async()=>{
   const verifier=random(48),state=random(12);
   put("ci_pkce",{verifier,state});
   const challenge=b64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier)));
-  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({response_type:"code",client_id:id,scope:"user-read-playback-state user-modify-playback-state playlist-read-private user-library-read",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:challenge});
+  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({response_type:"code",client_id:id,scope:"user-read-playback-state user-modify-playback-state playlist-read-private user-library-read user-read-recently-played",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:challenge});
 };
 
 function setState(t,playing,p){
@@ -347,9 +347,20 @@ async function poll(){
   try{
     const j=await api("/me/player"),i=j.item;
     if(i&&j.currently_playing_type==="track")setState({id:i.id,name:i.name,artist:i.artists.map(a=>a.name).join(", "),dur:i.duration_ms,url:i.external_urls?.spotify||"",art:(i.album.images[1]||i.album.images[0])?.url||""},j.is_playing,j.progress_ms||0);
-    else setState(null,false,0);
+    else{
+      const t=st.t||await lastSong();
+      setState(t,false,0);st.idle=true;
+    }
+    if(i&&j.currently_playing_type==="track")put("ci_last",st.t);
     if(sayBy==="poll")say("");
   }catch(e){say(e.message,"poll")}
+}
+async function lastSong(){
+  try{
+    const i=(await api("/me/player/recently-played?limit=1")).items?.[0]?.track;
+    if(i)return{id:i.id,name:i.name,artist:i.artists.map(a=>a.name).join(", "),dur:i.duration_ms,url:i.external_urls?.spotify||"",art:(i.album.images[1]||i.album.images[0])?.url||""};
+  }catch(e){}
+  return get("ci_last",null);
 }
 async function loop(){await poll();setTimeout(loop,metOn?3000:st.playing?5000:10000)}
 document.addEventListener("visibilitychange",poll);
@@ -360,7 +371,15 @@ async function act(kind){
     return;
   }
   try{
-    if(kind==="pp"){await api(st.playing?"/me/player/pause":"/me/player/play","PUT");setState(st.t,!st.playing,pos())}
+    if(kind==="pp"){
+      if(st.playing){await api("/me/player/pause","PUT");setState(st.t,false,pos())}
+      else{
+        const uris=st.t&&["spotify:track:"+st.t.id];
+        if(st.idle&&uris)return send({uris});
+        try{await api("/me/player/play","PUT");setState(st.t,true,pos())}
+        catch(e){if(e.message!==why[404]||!uris)throw e;return send({uris,position_ms:Math.round(pos())})}
+      }
+    }
     else await api("/me/player/"+(kind==="next"?"next":"previous"),"POST");
     setTimeout(poll,800);
   }catch(e){say(e.message)}
@@ -873,7 +892,41 @@ function frame(t){
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-let tab="lists",seq=0,typeT=0;
+let tab="lists",seq=0,typeT=0,pending=null;
+// Start playback. If no player is active, use any open device; if none, open the Spotify app and finish when the person comes back.
+async function send(body){
+  pending=null;
+  try{
+    try{await api("/me/player/play","PUT",body)}catch(e){
+      if(e.message!==why[404])throw e;
+      if(!await onDevice(body)){
+        pending={body,until:Date.now()+120000};
+        const link=body.context_uri||body.uris[0];
+        say("Opening Spotify. Come back here to start the song. ");
+        const a=document.createElement("a");a.href=link;a.textContent="Open Spotify";$("msg").append(a);
+        location.href=link;
+        return;
+      }
+    }
+    setTimeout(poll,800);
+  }catch(e){say(e.message)}
+}
+async function onDevice(body){
+  const list=((await api("/me/player/devices")).devices||[]).filter(d=>!d.is_restricted);
+  const d=list.find(d=>d.is_active)||list.find(d=>d.type==="Smartphone")||list[0];
+  if(d)await api("/me/player/play?device_id="+encodeURIComponent(d.id),"PUT",body);
+  return !!d;
+}
+document.addEventListener("visibilitychange",async()=>{
+  if(document.hidden||!pending)return;
+  const p=pending;pending=null;
+  if(Date.now()>p.until)return;
+  for(let i=0;i<5;i++){
+    try{if(await onDevice(p.body)){say("");return setTimeout(poll,800)}}catch(e){return say(e.message)}
+    await wait(1);
+  }
+  say("Spotify isn’t ready yet. Press play again.");
+});
 const note=t=>{const p=document.createElement("p");p.textContent=t;$("llist").replaceChildren(p)};
 function row(name,sub,art,go){
   const b=document.createElement("button");b.className="row";
@@ -884,7 +937,7 @@ function row(name,sub,art,go){
 async function play(body,demoIndex){
   $("lib").close();stopCount();
   if(demo){di=demoIndex;return setState(demoList[di],true,0)}
-  try{await api("/me/player/play","PUT",body);setTimeout(poll,800)}catch(e){say(e.message)}
+  await send(body);
 }
 const art=a=>a?.[a.length-1]?.url||"";
 const songs=(list,queue)=>list.map((t,i)=>row(t.name,t.artists.map(a=>a.name).join(", "),art(t.album.images),()=>play({uris:queue?list.slice(i).map(x=>x.uri):[t.uri]})));
